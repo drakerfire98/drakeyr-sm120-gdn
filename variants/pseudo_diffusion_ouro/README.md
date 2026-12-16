@@ -11,6 +11,10 @@ It compares **Original Plain Causal Ouro Looped Transformer (`Model A`)** side-b
    - Emits 4 `[MASK]` slots at once, runs them through the `K = 3` Ouro Looped Core in parallel, commits contiguous high-confidence slots immediately while blocking adjacent duplicate token collisions, and only re-loops uncertain slots.
    - Because the exact same weights are jointly trained on causal + Block-4 objectives, a single checkpoint supports **both** strict 1-by-1 causal decoding (`Model B0`) and fast Block-4 pseudo-diffusion decoding (`Model B1`).
 
+## Recommended Usage for Real Work
+- **Production Default (Core `drakeyr_sm120_v2` + Causal `Model A` / `B0`):** Best choice for strict 1-token precision (exact arithmetic, strict syntax, and main pretraining).
+- **Specialized Fast Mode (Hybrid Causal + Anti-Stutter Block-4 `Model B1`):** Uses the **exact same hybrid checkpoint** (`0` extra params) for `~2.5×–3×` parallel pseudo-diffusion throughput. Always keep the **hybrid causal prefix loss (`mode=1`) + Anti-Stutter left-anchored separator** enabled — do **not** train pure masked-only Block-4 without causal prefix supervision (it converges `~2×` slower and can stutter on adjacent slots).
+
 ## Build & Reproduce (Zero External Downloads)
 
 First build `build/drakeyr_sm120_v2.lib` from the repository root (`.\build.ps1`), then run:
