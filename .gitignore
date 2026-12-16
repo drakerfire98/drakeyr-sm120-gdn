@@ -1,0 +1,15 @@
+build/
+__pycache__/
+*.pyc
+**/target/
+*.exp
+*.lib
+*.dll
+*.so
+*.exe
+*.pdb
+*.obj
+*.bin
+*.wple
+*.droom
+NEXTGEN_PLAN_CAKE_AND_V2.md

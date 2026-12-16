@@ -1,0 +1,6 @@
+[package]
+name = "drakeyr-sm120-sys"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Zero-dependency Rust FFI bindings for the Blackwell sm_120 Gated DeltaNet (GDN) CUDA kernel."

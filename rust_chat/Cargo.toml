@@ -1,0 +1,13 @@
+[package]
+name = "yuri_chat"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+regex = "1"
+serde = "1"
+serde_json = "1"
+syn = { version = "3", default-features = false, features = ["full", "parsing", "extra-traits"] }

@@ -1,0 +1,15 @@
+[package]
+name = "drakeyr_nvcodec"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Zero-dependency Rust in-process Blackwell NVENC/NVDEC YUV444 GPU bridge for 4vcache."
+
+[lib]
+name = "drakeyr_nvcodec"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

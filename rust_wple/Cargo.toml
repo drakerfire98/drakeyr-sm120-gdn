@@ -1,0 +1,18 @@
+[package]
+name = "drakeyr_wple"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency pure-Rust Writable Sidecar CPU-RAM PLE Table (0.00 GB GPU VRAM, Q8_0-precision mutable n-gram & cross-modal vfp/afp slots, associative cross-links, sparse .wple persistence)"
+
+[lib]
+name = "drakeyr_wple"
+crate-type = ["cdylib", "rlib"]
+
+# The test suite includes a timed production lookup/write budget.
+[profile.test]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

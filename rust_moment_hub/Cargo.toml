@@ -1,0 +1,22 @@
+[package]
+name = "drakeyr_moment_hub"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency Rust Stereo WAV -> AFP Spatial Ear + Vision VFP + Writable CPU-RAM PLE Cross-Modal Moment Hub & Ground-Truth Waveform Training Corpus Generator"
+
+[lib]
+name = "drakeyr_moment_hub"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "drakeyr_moment_hub"
+path = "src/main.rs"
+
+[dependencies]
+drakeyr_afp = { path = "../rust_afp" }
+drakeyr_wple = { path = "../rust_wple" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
