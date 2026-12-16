@@ -16,6 +16,8 @@ Targets `D_HEAD = 128` (Qwen3.5 / Qwen4 hybrid 3:1 Gated DeltaNet + Dual-Tap Zer
 | `rust_mindgraph/` | `drakeyr_mindgraph.exe` | Polyglot 2D Visual Project Blueprint (`29.6×–345×` NVENC), `0.03 ms` `presim` `WILL_BREAK` simulator, optional Co-Op 2D Inspector |
 | `rust_moment_hub/` | `drakeyr_moment_hub.exe` | Stereo WAV & Visual-Moment timeline DSP analyzer |
 | `python/` | `sm120_gdn_v2.py`, `v2b_mobius_4vcache.py`, `v3_looped_cortex.py`, `drakeyr_multimodal.py` | Full PyTorch bindings, 4vcache NVENC/NVDEC, MoR Looped Core, Brain 2 Plastic RLS, and `BicameralDoubleThinkCortex` |
+| `examples/rust_sm120_ffi/` | `examples/rust_sm120_ffi/build/sm120_ffi_bench.exe` | Zero-Python Pure-Rust FFI parity & speed harness (`RMSNorm 45.2 us`, `Vec8 SwiGLU 73.8 us`, `48K OnlineCE 2.77 ms / 0 extra VRAM`, `BitSplit 8-bit AdamW 4.03 B/param`, + `896 MB/s` bit-exact Dynamic Separator Parallel Tokenizer) |
+| `variants/pseudo_diffusion_ouro/` | `variants/pseudo_diffusion_ouro/build/ouro_ab.exe` | Specialized **Hybrid Causal + Block-4 Pseudo-Diffusion Ouro** variant (BD3-LM staircase + Anti-Stutter Left-Anchored Separator: `0.0013` vs `0.0237` loss, `0.42 pass/tok`, **`1,774 tok/s`** vs `600 tok/s` Causal AR on RTX 5090) |
 
 See [`ROADMAP_AND_ARCHITECTURE.md`](./ROADMAP_AND_ARCHITECTURE.md) and [`BREAKTHROUGHS_AND_DISCOVERIES.md`](./BREAKTHROUGHS_AND_DISCOVERIES.md) for full verified RTX 5090 benchmarks and architecture details.
 
@@ -85,6 +87,19 @@ foreach ($crate in @("rust_afp","rust_wple","rust_nvcodec","rust_droom","rust_mi
     cargo build --release --manifest-path "$crate\Cargo.toml"
 }
 ```
+
+### Running the Pure-Rust `sm_120` FFI Harness & Pseudo-Diffusion Ouro Variant
+```powershell
+# 1. Pure-Rust sm_120 FFI benchmark (RMSNorm, SwiGLU, 48K OnlineCE, BitSplit 8-bit AdamW, Parallel Tokenizer)
+.\examples\rust_sm120_ffi\build.ps1
+.\examples\rust_sm120_ffi\build\sm120_ffi_bench.exe
+
+# 2. Specialized Variant: Original Causal Ouro vs Hybrid Causal + Block-4 Pseudo-Diffusion Ouro
+.\variants\pseudo_diffusion_ouro\build.ps1
+.\variants\pseudo_diffusion_ouro\build\ouro_ab.exe
+```
+
+See [`variants/pseudo_diffusion_ouro/README.md`](./variants/pseudo_diffusion_ouro/README.md) for the full RTX 5090 A/B table (`0.0013` hybrid loss vs `0.0237` causal, `0.42 pass/tok`, `1,774 tok/s` vs `600 tok/s`).
 
 ## Quick Usage (v1 GDN Drop-In — PyTorch)
 
