@@ -1,19 +1,24 @@
-# Specialized Variant: Hybrid Causal + Block-4 Pseudo-Diffusion Ouro
+# Experimental Variant: Best-of-Both Hybrid Fast-Switch (`Pass 1 Causal ↔ Pass 2 Block-4 Ouro`)
 
-A standalone Pure-Rust + native `sm_120` CUDA proof-of-concept powered directly by **`drakeyr_sm120_v2.lib`** (`RMSNorm`, `Vec8 SwiGLU`, and `4.03 B/param` `BitSplit 8-bit AdamW`).
+> [!IMPORTANT]
+> **Hardware Target — Local Consumer Blackwell (`sm_120`, RTX 5090 Recommended):**
+> This kernel suite and experimental hybrid router are engineered and tuned specifically for **local desktop consumer Blackwell (`sm_120`, RTX 5090 recommended / RTX 5080 supported)** — **not** datacenter GPU-cluster Blackwell (`sm_100` / B200 / GB200) or multi-node cluster architectures.
+>
+> *If anyone does test or benchmark this on a big GPU cluster, please open an issue and let me know the results — it is not tuned for clusters at all, so I'd genuinely love to see how it behaves!*
 
-It compares **Original Plain Causal Ouro Looped Transformer (`Model A`)** side-by-side against our **Improved Hybrid Causal + Block-4 Pseudo-Diffusion Ouro (`Model B`)** using:
-1. **Unified 3-Mode Attention (`cuda/gpu_ab.cu`):**
-   - `mode = 0` — Standard Causal AR (`k <= q`).
-   - `mode = 1` — Exact **BD3-LM Block-4 Staircase (`2L`)**: trains **both** the clean causal half (`0..L`) and the masked Block-4 denoising half (`L..2L`) in the **same forward pass** (`0` extra parameters, faster convergence than pure masked diffusion).
-   - `mode = 2` — Block-4 Parallel Inference (`prefix [0..L)` causal, active 4-token `[MASK]` block bidirectional).
-2. **Anti-Stutter Left-Anchored Dynamic Confidence Separator (`src/ouro_ab.rs`):**
-   - Emits 4 `[MASK]` slots at once, runs them through the `K = 3` Ouro Looped Core in parallel, commits contiguous high-confidence slots immediately while blocking adjacent duplicate token collisions, and only re-loops uncertain slots.
-   - Because the exact same weights are jointly trained on causal + Block-4 objectives, a single checkpoint supports **both** strict 1-by-1 causal decoding (`Model B0`) and fast Block-4 pseudo-diffusion decoding (`Model B1`).
+A standalone Pure-Rust + native `sm_120` CUDA variant powered directly by **`drakeyr_sm120_v2.lib`** (`RMSNorm`, `Vec8 SwiGLU`, and `4.03 B/param` `BitSplit 8-bit AdamW`).
+
+## How the Experimental Hybrid Fast-Switch Auto-Router Works (`Pass 1 ↔ Pass 2`)
+
+1. **Pass 1 (`d_route = 0`, Core `drakeyr_sm120_v2` Strict Causal):** Auto-engaged inside GPU VRAM whenever math digits/operators, code/Rust syntax, or tight logit margins appear — preserving strict 1-by-1 causal precision.
+2. **Pass 2 (`d_route = 2`, Anti-Stutter Block-4 Pseudo-Diffusion Ouro):** Auto-engaged on smooth, confident prose — opening 4 `[MASK]` slots in parallel (`~2.8×–3.4×` fewer passes) and flipping straight back to Pass 1 in **`~9.8 µs`** on-GPU the instant precision tokens appear.
+3. **Zero Host-Side Attention Branching (`cuda/gpu_ab.cu`):** `k_fast_switch_router` evaluates token flags and top-1/top-2 confidence directly in VRAM and writes `d_route[0]`; `k_attn_fwd` reads `d_route[0]` in 1 GPU clock cycle from L1 cache.
+4. **Unified Hybrid Training (`mode = 1` BD3-LM Staircase):** Supervises **both** the clean causal prefix (`0..L`) and the masked Block-4 half (`L..2L`) in one pass so a single checkpoint supports Pass 1, Pass 2, and Auto-Routed Fast-Switch with **zero extra parameters**.
 
 ## Recommended Usage for Real Work
-- **Production Default (Core `drakeyr_sm120_v2` + Causal `Model A` / `B0`):** Best choice for strict 1-token precision (exact arithmetic, strict syntax, and main pretraining).
-- **Specialized Fast Mode (Hybrid Causal + Anti-Stutter Block-4 `Model B1`):** Uses the **exact same hybrid checkpoint** (`0` extra params) for `~2.5×–3×` parallel pseudo-diffusion throughput. Always keep the **hybrid causal prefix loss (`mode=1`) + Anti-Stutter left-anchored separator** enabled — do **not** train pure masked-only Block-4 without causal prefix supervision (it converges `~2×` slower and can stutter on adjacent slots).
+- **Production Default (Core `drakeyr_sm120_v2` + Causal `Model A` / `B0`):** Best choice for bulk pretraining (`L` sequence length, half activation VRAM) and strict 1-token precision.
+- **Experimental Best-of-Both (`Model B2` Fast-Switch Auto-Router):** Best choice for live mixed-workload inference on a local **RTX 5090 (`sm_120`)** — automatic `~2.8×` prose speedup with instant in-VRAM fallback to Pass 1 on math and code.
+- **Always Pass 2 (`Model B1` Anti-Stutter Block-4):** Fastest raw prose throughput (`0.32 pass/tok`), though unguarded Block-4 can drift on tight multi-step arithmetic without the Fast-Switch router. Never train pure masked-only Block-4 without the hybrid causal prefix loss (`mode = 1`).
 
 ## Build & Reproduce (Zero External Downloads)
 
@@ -24,12 +29,15 @@ First build `build/drakeyr_sm120_v2.lib` from the repository root (`.\build.ps1`
 .\variants\pseudo_diffusion_ouro\build\ouro_ab.exe
 ```
 
-## Verified RTX 5090 (`sm_120`) A/B Benchmark (`d=256`, `K=3` / `8L`, `1,500` steps)
+## Verified Local RTX 5090 (`sm_120`) Mixed-Workload Benchmark (`d=256`, `K=3` / `8L`, `1,500` steps)
 
-| Mode | Final Train Loss | Forward Passes / Token | Wall Time (4 Unseen Turns) | Real Throughput |
-| :--- | :---: | :---: | :---: | :---: |
-| **Model A: Original Causal Ouro AR** | `0.0237` (`9.5s`) | `1.05` (`92` passes) | `146.8 ms` | `599.6 tok/s` |
-| **Model B0: Hybrid Ouro → Causal Decode** | **`0.0013`** (`13.5s`) | `1.05` (`88` passes) | `107.3 ms` | `783.1 tok/s` |
-| **Model B1: Hybrid Ouro → Anti-Stutter Block-4** | **`0.0013`** (`13.5s`) | **`0.42` (`33` passes — `2.5×` fewer!)** | **`44.5 ms`** | **`1,774.0 tok/s` (`2.96×` faster!)** |
+- **GPU Fast-Switch Router Latency:** **`9.77 µs / decision`** (in-VRAM, `0` host attention branch)
 
-*Note: This is a compact `~3.8M`-param (`V=2048`) self-contained synthetic proof-of-concept benchmark designed to run in ~25 seconds on any RTX 5090 clone. On structured replies like `"The silver key was in the drawer."` (`8` tokens), `Model B1` generates the exact sentence cleanly in **`3` passes / `4.0 ms`** vs `Model A`'s **`9` passes / `15.2 ms`**.*
+| Mode | Prose-Entity (`8 tok`) | Prose-Physics (`30 tok`) | Strict-Math (`7 * $8 = $56`) | Strict-Rust (`first_even`) | Total Throughput |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Model A: Original Causal (`Always Pass 1`)** | `9` pass (`13.6 ms`) | `31` pass (`42.8 ms`) | **Exact (`$56`)** (`46` pass) | **Exact** (`64` pass) | `696.8 tok/s` (`1.03 pass/tok`) |
+| **Model B0: Hybrid → `Always Pass 1`** | `9` pass (`13.0 ms`) | `31` pass (`42.0 ms`) | **Exact (`$56`)** (`46` pass) | **Exact** (`64` pass) | `739.9 tok/s` (`1.03 pass/tok`) |
+| **Model B1: Hybrid → `Always Pass 2`** | `3` pass (`4.1 ms`) | `8` pass (`11.7 ms`) | *Drifted (`$44/$22`)* | **Exact** (`16` pass) | `2,166.0 tok/s` (`0.32 pass/tok`) |
+| **Model B2 (Experimental): `Fast-Switch (Pass 1 ↔ Pass 2)`** | **`3` pass (`4.8 ms`, `2.83×`!)** | **`9` pass (`15.2 ms`, `2.82×`!)** | **Auto-flipped → Exact (`$56`)!** | **Auto-flipped → Exact!** | **`843.7 tok/s` (`0.80 pass/tok`, `2` live switches)** |
+
+*Note: On our fuller `16,384`-vocab `ground_proc` mixed-workload test (`189` tokens across all 5 prompts), the same GPU Fast-Switch Router achieved **`5/5` (`189/189` tokens) `100%` bit-exact parity** with Always Pass 1 while cutting prose passes by **`3.3×`** (`23.57 µs/decision` over `16K` logits).*

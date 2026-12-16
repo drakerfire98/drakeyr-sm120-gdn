@@ -74,10 +74,85 @@ __global__ void k_rope_bf16(__nv_bfloat16* x, int B, int T, int L, int H, int Dh
     x[base]        = __float2bfloat16(x0 * cs - x1 * sn);
     x[base + half] = __float2bfloat16(x0 * sn + x1 * cs);
 }
+// Device-Side Fast-Switch Auto-Router (ZERO CPU branch, 1 block / 256 threads)
+// Reads active token window & last logits in VRAM -> writes d_route_out[0] in {0=Pass1 Causal, 2=Pass2 Block4}
+__global__ void k_fast_switch_router(
+    const __nv_bfloat16* last_logits,
+    const uint16_t* tok_flags,
+    const uint16_t* recent_toks,
+    int recent_len, int V, float conf_th, float margin_th,
+    int* d_route_out, float* d_conf_out
+) {
+    int tid = threadIdx.x;
+    __shared__ int sm_prec;
+    if (tid == 0) {
+        int prec = 0;
+        int win = recent_len < 8 ? recent_len : 8;
+        for (int i = recent_len - win; i < recent_len; ++i) {
+            uint16_t tk = recent_toks[i];
+            if (tk < V && (tok_flags[tk] & 3) != 0) prec = 1;
+        }
+        sm_prec = prec;
+    }
+    __syncthreads();
+    if (last_logits == nullptr) {
+        if (tid == 0) { d_route_out[0] = sm_prec ? 0 : 2; d_conf_out[0] = sm_prec ? 0.0f : 1.0f; }
+        return;
+    }
+    float m1 = -1e30f, m2 = -1e30f;
+    int idx1 = 259;
+    for (int j = tid; j < V; j += blockDim.x) {
+        if (j >= 256 && j < 264 && j != 259) continue;
+        float v = __bfloat162float(last_logits[j]);
+        if (v > m1) { m2 = m1; m1 = v; idx1 = j; }
+        else if (v > m2) { m2 = v; }
+    }
+    __shared__ float sm_m1[8], sm_m2[8];
+    __shared__ int sm_i1[8];
+    for (int off = 16; off > 0; off >>= 1) {
+        float om1 = __shfl_down_sync(0xffffffffu, m1, off);
+        float om2 = __shfl_down_sync(0xffffffffu, m2, off);
+        int oi1   = __shfl_down_sync(0xffffffffu, idx1, off);
+        if (om1 > m1) { m2 = fmaxf(m1, om2); m1 = om1; idx1 = oi1; }
+        else if (om1 > m2) { m2 = om1; }
+    }
+    if ((tid & 31) == 0) { sm_m1[tid >> 5] = m1; sm_m2[tid >> 5] = m2; sm_i1[tid >> 5] = idx1; }
+    __syncthreads();
+    if (tid == 0) {
+        float gm1 = -1e30f, gm2 = -1e30f; int gi1 = 259;
+        for (int w = 0; w < 8; ++w) {
+            if (sm_m1[w] > gm1) { gm2 = fmaxf(gm1, sm_m2[w]); gm1 = sm_m1[w]; gi1 = sm_i1[w]; }
+            else if (sm_m1[w] > gm2) { gm2 = sm_m1[w]; }
+        }
+        sm_m1[0] = gm1; sm_m2[0] = gm2; sm_i1[0] = gi1;
+    }
+    __syncthreads();
+    float gm1 = sm_m1[0], gm2 = sm_m2[0];
+    int gi1 = sm_i1[0];
+    float sum = 0.0f;
+    for (int j = tid; j < V; j += blockDim.x) {
+        if (j >= 256 && j < 264 && j != 259) continue;
+        sum += __expf(__bfloat162float(last_logits[j]) - gm1);
+    }
+    for (int off = 16; off > 0; off >>= 1) sum += __shfl_down_sync(0xffffffffu, sum, off);
+    if ((tid & 31) == 0) sm_m1[tid >> 5] = sum;
+    __syncthreads();
+    if (tid == 0) {
+        float gsum = 0.0f;
+        for (int w = 0; w < 8; ++w) gsum += sm_m1[w];
+        float p1 = 1.0f / fmaxf(gsum, 1e-20f);
+        float p2 = __expf(gm2 - gm1) * p1;
+        int next_prec = (gi1 < V && (tok_flags[gi1] & 3) != 0) ? 1 : 0;
+        d_route_out[0] = (sm_prec || next_prec || p1 < conf_th || (p1 - p2) < margin_th) ? 0 : 2;
+        d_conf_out[0] = p1;
+    }
+}
+
 __global__ void k_attn_fwd(
     const __nv_bfloat16* Q, const __nv_bfloat16* K, const __nv_bfloat16* V,
-    __nv_bfloat16* O, float* lse, int B, int T, int L, int H, int Dh, int blk, int mode
+    __nv_bfloat16* O, float* lse, int B, int T, int L, int H, int Dh, int blk, int fixed_mode, const int* d_route
 ) {
+    int mode = (d_route != nullptr) ? d_route[0] : fixed_mode;
     int b = blockIdx.z, h = blockIdx.y, q = blockIdx.x, tid = threadIdx.x;
     float scale = rsqrtf((float)Dh);
     size_t q_off = ((size_t)(b * T + q) * H + h) * Dh;
@@ -229,9 +304,12 @@ void ab_rope(void* x, int B, int T, int L, int H, int Dh, int mode, int sign) {
     int tot = B * T * H * (Dh >> 1);
     k_rope_bf16<<<(tot + 255) / 256, 256>>>((__nv_bfloat16*)x, B, T, L, H, Dh, mode, sign);
 }
-void ab_attn_fwd(const void* Q, const void* K, const void* V, void* O, float* lse, int B, int T, int L, int H, int Dh, int blk, int mode) {
+void ab_fast_switch(const void* last_logits, const uint16_t* tok_flags, const uint16_t* recent_toks, int recent_len, int V, float conf_th, float margin_th, int* d_route_out, float* d_conf_out) {
+    k_fast_switch_router<<<1, 256>>>((const __nv_bfloat16*)last_logits, tok_flags, recent_toks, recent_len, V, conf_th, margin_th, d_route_out, d_conf_out);
+}
+void ab_attn_fwd(const void* Q, const void* K, const void* V, void* O, float* lse, int B, int T, int L, int H, int Dh, int blk, int fixed_mode, const int* d_route) {
     dim3 g(T, H, B);
-    k_attn_fwd<<<g, Dh>>>((const __nv_bfloat16*)Q, (const __nv_bfloat16*)K, (const __nv_bfloat16*)V, (__nv_bfloat16*)O, lse, B, T, L, H, Dh, blk, mode);
+    k_attn_fwd<<<g, Dh>>>((const __nv_bfloat16*)Q, (const __nv_bfloat16*)K, (const __nv_bfloat16*)V, (__nv_bfloat16*)O, lse, B, T, L, H, Dh, blk, fixed_mode, d_route);
 }
 void ab_attn_bwd(const void* Q, const void* K, const void* V, const void* O, const void* dO, const float* lse, void* dQ, float* dK, float* dV, int B, int T, int L, int H, int Dh, int blk, int mode) {
     dim3 g(T, H, B);

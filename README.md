@@ -1,6 +1,9 @@
 # drakeyr-sm120-gdn (v2 + Native Blackwell Video-Memory & Rust Systems Suite)
 
-Native **Blackwell (`sm_120`) CUDA C++ Kernels (`1–26b`)**, **Hardware NVENC/NVDEC Video-Silicon Memory (`0%` SM)**, and **Zero-Dependency Pure-Rust Multimodal/Cortex Crates** for **RTX 5090** (Windows & Linux), with zero Triton dependencies and PyTorch autograd drop-ins.
+Native **Blackwell (`sm_120`) CUDA C++ Kernels (`1–26b`)**, **Hardware NVENC/NVDEC Video-Silicon Memory (`0%` SM)**, and **Zero-Dependency Pure-Rust Multimodal/Cortex Crates** for **local consumer Blackwell GPUs (RTX 5090 recommended / RTX 5080 supported)** on Windows & Linux, with zero Triton dependencies and PyTorch + Pure-Rust FFI drop-ins.
+
+> [!IMPORTANT]
+> **Local Consumer Blackwell (`sm_120`, RTX 5090 Recommended):** All kernels and the experimental hybrid Fast-Switch router are built and tuned specifically for **local desktop Blackwell (`sm_120`)** — **not** datacenter GPU-cluster Blackwell (`sm_100` / B200 / GB200). If anyone does happen to test this on a big cluster, feel free to open an issue and share the results — it isn't tuned for clusters at all, so I'd love to see how it performs!
 
 Targets `D_HEAD = 128` (Qwen3.5 / Qwen4 hybrid 3:1 Gated DeltaNet + Dual-Tap Zero-VRAM CPU-RAM PLE + Looped MoR Cortex architectures).
 
@@ -17,7 +20,7 @@ Targets `D_HEAD = 128` (Qwen3.5 / Qwen4 hybrid 3:1 Gated DeltaNet + Dual-Tap Zer
 | `rust_moment_hub/` | `drakeyr_moment_hub.exe` | Stereo WAV & Visual-Moment timeline DSP analyzer |
 | `python/` | `sm120_gdn_v2.py`, `v2b_mobius_4vcache.py`, `v3_looped_cortex.py`, `drakeyr_multimodal.py` | Full PyTorch bindings, 4vcache NVENC/NVDEC, MoR Looped Core, Brain 2 Plastic RLS, and `BicameralDoubleThinkCortex` |
 | `examples/rust_sm120_ffi/` | `examples/rust_sm120_ffi/build/sm120_ffi_bench.exe` | Zero-Python Pure-Rust FFI parity & speed harness (`RMSNorm 45.2 us`, `Vec8 SwiGLU 73.8 us`, `48K OnlineCE 2.77 ms / 0 extra VRAM`, `BitSplit 8-bit AdamW 4.03 B/param`, + `896 MB/s` bit-exact Dynamic Separator Parallel Tokenizer) |
-| `variants/pseudo_diffusion_ouro/` | `variants/pseudo_diffusion_ouro/build/ouro_ab.exe` | Specialized **Hybrid Causal + Block-4 Pseudo-Diffusion Ouro** variant (BD3-LM staircase + Anti-Stutter Left-Anchored Separator: `0.0013` vs `0.0237` loss, `0.42 pass/tok`, **`1,774 tok/s`** vs `600 tok/s` Causal AR on RTX 5090) |
+| `variants/pseudo_diffusion_ouro/` | `variants/pseudo_diffusion_ouro/build/ouro_ab.exe` | **Experimental Best-of-Both Hybrid Fast-Switch (`Pass 1 Causal ↔ Pass 2 Block-4 Ouro`)** — `9.77 us` in-VRAM GPU auto-router (`2.8×` faster prose + instant Pass-1 fallback for exact math & Rust; RTX 5090 `sm_120` recommended) |
 
 See [`ROADMAP_AND_ARCHITECTURE.md`](./ROADMAP_AND_ARCHITECTURE.md) and [`BREAKTHROUGHS_AND_DISCOVERIES.md`](./BREAKTHROUGHS_AND_DISCOVERIES.md) for full verified RTX 5090 benchmarks and architecture details.
 
@@ -94,12 +97,12 @@ foreach ($crate in @("rust_afp","rust_wple","rust_nvcodec","rust_droom","rust_mi
 .\examples\rust_sm120_ffi\build.ps1
 .\examples\rust_sm120_ffi\build\sm120_ffi_bench.exe
 
-# 2. Specialized Variant: Original Causal Ouro vs Hybrid Causal + Block-4 Pseudo-Diffusion Ouro
+# 2. Experimental Best-of-Both: In-Kernel Fast-Switch (Pass 1 Causal <-> Pass 2 Block-4 Ouro)
 .\variants\pseudo_diffusion_ouro\build.ps1
 .\variants\pseudo_diffusion_ouro\build\ouro_ab.exe
 ```
 
-See [`variants/pseudo_diffusion_ouro/README.md`](./variants/pseudo_diffusion_ouro/README.md) for the full RTX 5090 A/B table (`0.0013` hybrid loss vs `0.0237` causal, `0.42 pass/tok`, `1,774 tok/s` vs `600 tok/s`).
+See [`variants/pseudo_diffusion_ouro/README.md`](./variants/pseudo_diffusion_ouro/README.md) for the full local RTX 5090 (`sm_120`) mixed-workload benchmark (`9.77 us` in-VRAM GPU router, `2.8×` faster prose, and automatic Pass-1 fallback for exact math & Rust).
 
 ## Quick Usage (v1 GDN Drop-In — PyTorch)
 
