@@ -43,7 +43,50 @@ Windows RTX 5090 (`sm_120`) users training or distilling Gated DeltaNet models o
 make ARCH=sm_120
 ```
 
-## Quick Usage (PyTorch)
+## Quick Usage (v2 Blackwell Suite — PyTorch & Pure Rust)
+
+### PyTorch (`drakeyr_sm120_v2.dll` / `.so`)
+```python
+import torch
+from python.sm120_gdn_v2 import (
+    gdn_sm120_v2, rmsnorm_sm120, swiglu_sm120,
+    fp8_linear_sm120, nvfp4_linear_sm120, fused_lm_ce_backward_sm120,
+)
+
+# Drop-in fused Blackwell kernels (zero Triton, native sm_120 BF16 / FP8 / NVFP4)
+y_norm = rmsnorm_sm120(x_bf16, w_fp32)
+y_ffn  = swiglu_sm120(gate_bf16, up_bf16)
+y_fp8  = fp8_linear_sm120(x_bf16, w_bf16)
+```
+
+### Pure Rust FFI (Link `build/drakeyr_sm120_v2.lib`)
+```rust
+use std::ffi::c_void;
+
+#[link(name = "drakeyr_sm120_v2")]
+extern "C" {
+    fn drakeyr_v2_rmsnorm_fwd(
+        x: *const c_void, w: *const f32, out: *mut c_void, rstd: *mut f32,
+        n: i32, d: i32, eps: f32, stream: *mut c_void,
+    ) -> i32;
+    fn drakeyr_v2_swiglu_fwd(
+        gate: *const c_void, up: *const c_void, out: *mut c_void, n: i64, stream: *mut c_void,
+    ) -> i32;
+    fn drakeyr_v2_online_ce_inplace_bf16(
+        logits_bf16: *mut c_void, targets: *const i64, losses_out: *mut f32,
+        n: i32, v: i32, grad_scale: f32, stream: *mut c_void,
+    ) -> i32;
+}
+```
+
+### Building the Pure-Rust Systems Crates
+```powershell
+foreach ($crate in @("rust_afp","rust_wple","rust_nvcodec","rust_droom","rust_mindgraph","rust_moment_hub","rust_chat")) {
+    cargo build --release --manifest-path "$crate\Cargo.toml"
+}
+```
+
+## Quick Usage (v1 GDN Drop-In — PyTorch)
 
 ```python
 import torch, torch.nn.functional as F
