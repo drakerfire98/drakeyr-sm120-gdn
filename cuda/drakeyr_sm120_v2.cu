@@ -3978,4 +3978,115 @@ DRAKEYR_API int drakeyr_v2_bwd_dots_slim_bf16(
     );
     return (int)cudaGetLastError();
 }
+
+// =========================================================================
+// Fused sm_120 Per-Head Symmetric INT8 GQA KV-Cache Write + Decode (D_h=128)
+// - Cuts KV-cache VRAM & HBM read bandwidth by 1.94x (132 B vs 256 B/head-tok)
+// - Native compatibility with Pass-1 Causal (mode=0), Pass-2 Block-4 (mode=2),
+//   and in-kernel Fast-Switch Auto-Router (d_route pointer)!
+// =========================================================================
+__global__ void gqa128_kv_write_i8_bf16_kernel(
+    const __nv_bfloat16* __restrict__ K_in,
+    const __nv_bfloat16* __restrict__ V_in,
+    int8_t* __restrict__ K_i8,
+    int8_t* __restrict__ V_i8,
+    float* __restrict__ K_scale,
+    float* __restrict__ V_scale,
+    int pos0, int qlen, int Hkv
+) {
+    int qi = blockIdx.x, hkv = blockIdx.y, tid = threadIdx.x;
+    if (qi >= qlen || hkv >= Hkv || tid >= 128) return;
+    size_t src_off = ((size_t)qi * Hkv + hkv) * 128 + tid;
+    size_t dst_h = (size_t)(pos0 + qi) * Hkv + hkv;
+    float kv = __bfloat162float(K_in[src_off]);
+    float vv = __bfloat162float(V_in[src_off]);
+    float ak = fabsf(kv), av = fabsf(vv);
+    __shared__ float sk[4], sv[4];
+    for (int off = 16; off > 0; off >>= 1) {
+        ak = fmaxf(ak, __shfl_down_sync(0xffffffffu, ak, off));
+        av = fmaxf(av, __shfl_down_sync(0xffffffffu, av, off));
+    }
+    if ((tid & 31) == 0) { sk[tid >> 5] = ak; sv[tid >> 5] = av; }
+    __syncthreads();
+    float kmax = fmaxf(fmaxf(sk[0], sk[1]), fmaxf(sk[2], sk[3]));
+    float vmax = fmaxf(fmaxf(sv[0], sv[1]), fmaxf(sv[2], sv[3]));
+    __syncthreads();
+    float ks = fmaxf(kmax * (1.0f / 127.0f), 1e-8f);
+    float vs = fmaxf(vmax * (1.0f / 127.0f), 1e-8f);
+    if (tid == 0) { K_scale[dst_h] = ks; V_scale[dst_h] = vs; }
+    float qk = fminf(127.0f, fmaxf(-127.0f, rintf(kv / ks)));
+    float qv = fminf(127.0f, fmaxf(-127.0f, rintf(vv / vs)));
+    K_i8[dst_h * 128 + tid] = (int8_t)qk;
+    V_i8[dst_h * 128 + tid] = (int8_t)qv;
+}
+
+__global__ void gqa128_kv_decode_i8_bf16_kernel(
+    const __nv_bfloat16* __restrict__ Q,
+    const int8_t* __restrict__ K_i8,
+    const int8_t* __restrict__ V_i8,
+    const float* __restrict__ K_scale,
+    const float* __restrict__ V_scale,
+    __nv_bfloat16* __restrict__ O,
+    int pos0, int qlen, int Hq, int Hkv, int fixed_mode, const int* __restrict__ d_route
+) {
+    const int mode = (d_route != nullptr) ? d_route[0] : fixed_mode;
+    const int qi = blockIdx.x, hq = blockIdx.y, tid = threadIdx.x;
+    if (qi >= qlen || hq >= Hq || tid >= 128) return;
+    const int hkv = hq / (Hq / Hkv);
+    const float attn_scale = rsqrtf(128.0f);
+    const float qv = __bfloat162float(Q[((size_t)qi * Hq + hq) * 128 + tid]);
+    const int k_hi = (mode == 2) ? (pos0 + qlen) : (pos0 + qi + 1);
+
+    __shared__ float ws[4];
+    float m = -1e30f, l = 0.0f, acc = 0.0f;
+    for (int k = 0; k < k_hi; ++k) {
+        size_t h_idx = (size_t)k * Hkv + hkv;
+        float ks = K_scale[h_idx];
+        float dot = qv * ((float)K_i8[h_idx * 128 + tid] * ks);
+        for (int off = 16; off > 0; off >>= 1) dot += __shfl_down_sync(0xffffffffu, dot, off);
+        if ((tid & 31) == 0) ws[tid >> 5] = dot;
+        __syncthreads();
+        float s = (ws[0] + ws[1] + ws[2] + ws[3]) * attn_scale;
+        float nm = fmaxf(m, s);
+        float alpha = __expf(m - nm);
+        float p = __expf(s - nm);
+        float vs = V_scale[h_idx];
+        acc = acc * alpha + p * ((float)V_i8[h_idx * 128 + tid] * vs);
+        l = l * alpha + p;
+        m = nm;
+        __syncthreads();
+    }
+    O[((size_t)qi * Hq + hq) * 128 + tid] = __float2bfloat16(acc / fmaxf(l, 1e-20f));
+}
+
+DRAKEYR_API int drakeyr_v2_kv_write_i8_bf16(
+    const void* K_in, const void* V_in,
+    int8_t* K_i8, int8_t* V_i8,
+    float* K_scale, float* V_scale,
+    int pos0, int qlen, int Hkv, void* stream
+) {
+    if (qlen <= 0 || Hkv <= 0) return 0;
+    dim3 g(qlen, Hkv, 1);
+    gqa128_kv_write_i8_bf16_kernel<<<g, 128, 0, (cudaStream_t)stream>>>(
+        (const __nv_bfloat16*)K_in, (const __nv_bfloat16*)V_in,
+        K_i8, V_i8, K_scale, V_scale, pos0, qlen, Hkv
+    );
+    return (int)cudaGetLastError();
+}
+
+DRAKEYR_API int drakeyr_v2_gqa128_kv_decode_i8_bf16(
+    const void* Q,
+    const int8_t* K_i8, const int8_t* V_i8,
+    const float* K_scale, const float* V_scale,
+    void* O,
+    int pos0, int qlen, int Hq, int Hkv, int fixed_mode, const int* d_route, void* stream
+) {
+    if (qlen <= 0 || Hq <= 0 || Hkv <= 0) return 0;
+    dim3 g(qlen, Hq, 1);
+    gqa128_kv_decode_i8_bf16_kernel<<<g, 128, 0, (cudaStream_t)stream>>>(
+        (const __nv_bfloat16*)Q, K_i8, V_i8, K_scale, V_scale,
+        (__nv_bfloat16*)O, pos0, qlen, Hq, Hkv, fixed_mode, d_route
+    );
+    return (int)cudaGetLastError();
+}
 }
